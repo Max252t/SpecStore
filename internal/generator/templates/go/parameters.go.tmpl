@@ -1,0 +1,196 @@
+type wireParameter struct {
+	name, in, style string
+	explode, jsonContent bool
+	value any
+}
+
+type wireValue struct {
+	keys, values []string
+	array bool
+}
+
+var pathVariable = regexp.MustCompile(`\{([^{}]+)\}`)
+
+func (c *Client) requestTarget(path string, parameters []wireParameter) (*url.URL, http.Header, []*http.Cookie, error) {
+	target := *c.baseURL
+	query := target.Query()
+	pathValues := make(map[string]string)
+	headers := make(http.Header)
+	var cookies []*http.Cookie
+	for _, param := range parameters {
+		value, err := parameterValue(param)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("encode %s parameter %q: %w", param.in, param.name, err)
+		}
+		switch param.in {
+		case "path":
+			pathValues[param.name] = pathParameter(param, value)
+		case "query":
+			queryParameter(query, param, value)
+		case "header":
+			headers.Set(param.name, strings.Join(value.parts(param.explode, unchanged), ","))
+		case "cookie":
+			if param.explode && len(value.keys) != 0 {
+				for i, key := range value.keys {
+					cookies = append(cookies, &http.Cookie{Name: key, Value: url.PathEscape(value.values[i])})
+				}
+			} else {
+				cookies = append(cookies, &http.Cookie{Name: param.name, Value: strings.Join(value.parts(false, url.PathEscape), ",")})
+			}
+		}
+	}
+	escaped, err := substitutePath(path, pathValues)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	target.RawPath = strings.TrimRight(target.EscapedPath(), "/") + escaped
+	target.Path, err = url.PathUnescape(target.RawPath)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("build request path: %w", err)
+	}
+	target.RawQuery = query.Encode()
+	return &target, headers, cookies, nil
+}
+
+func parameterValue(param wireParameter) (wireValue, error) {
+	data, err := json.Marshal(param.value)
+	if err != nil {
+		return wireValue{}, err
+	}
+	if param.jsonContent {
+		return wireValue{values: []string{string(data)}}, nil
+	}
+	switch data[0] {
+	case '[':
+		var array []json.RawMessage
+		if err := json.Unmarshal(data, &array); err != nil {
+			return wireValue{}, err
+		}
+		result := wireValue{array: true}
+		for _, element := range array {
+			result.values = append(result.values, parameterText(element))
+		}
+		return result, nil
+	case '{':
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(data, &object); err != nil {
+			return wireValue{}, err
+		}
+		result := wireValue{}
+		for key := range object {
+			result.keys = append(result.keys, key)
+		}
+		sort.Strings(result.keys)
+		for _, key := range result.keys {
+			result.values = append(result.values, parameterText(object[key]))
+		}
+		return result, nil
+	default:
+		return wireValue{values: []string{parameterText(data)}}, nil
+	}
+}
+
+func parameterText(data json.RawMessage) string {
+	if len(data) != 0 && data[0] == '"' {
+		var value string
+		if json.Unmarshal(data, &value) == nil {
+			return value
+		}
+	}
+	return string(data)
+}
+
+func unchanged(s string) string { return s }
+
+func (v wireValue) parts(explode bool, escape func(string) string) []string {
+	parts := make([]string, 0, len(v.values)+len(v.keys))
+	for i, value := range v.values {
+		value = escape(value)
+		if len(v.keys) == 0 {
+			parts = append(parts, value)
+		} else if explode {
+			parts = append(parts, escape(v.keys[i])+"="+value)
+		} else {
+			parts = append(parts, escape(v.keys[i]), value)
+		}
+	}
+	return parts
+}
+
+func queryParameter(query url.Values, param wireParameter, value wireValue) {
+	if param.style == "deepObject" && len(value.keys) != 0 {
+		for i, key := range value.keys {
+			query.Add(param.name+"["+key+"]", value.values[i])
+		}
+		return
+	}
+	if param.style == "form" && param.explode {
+		if len(value.keys) != 0 {
+			for i, key := range value.keys {
+				query.Add(key, value.values[i])
+			}
+			return
+		}
+		if value.array {
+			for _, element := range value.values {
+				query.Add(param.name, element)
+			}
+			return
+		}
+	}
+	separator := ","
+	switch param.style {
+	case "spaceDelimited":
+		separator = " "
+	case "pipeDelimited":
+		separator = "|"
+	}
+	query.Add(param.name, strings.Join(value.parts(false, unchanged), separator))
+}
+
+func pathParameter(param wireParameter, value wireValue) string {
+	parts := value.parts(param.explode, url.PathEscape)
+	switch param.style {
+	case "label":
+		if param.explode {
+			return "." + strings.Join(parts, ".")
+		}
+		return "." + strings.Join(parts, ",")
+	case "matrix":
+		name := url.PathEscape(param.name)
+		switch {
+		case param.explode && len(value.keys) != 0:
+			return ";" + strings.Join(parts, ";")
+		case param.explode && value.array:
+			return ";" + name + "=" + strings.Join(parts, ";"+name+"=")
+		default:
+			return ";" + name + "=" + strings.Join(parts, ",")
+		}
+	default:
+		return strings.Join(parts, ",")
+	}
+}
+
+func substitutePath(path string, values map[string]string) (string, error) {
+	var out strings.Builder
+	last := 0
+	for _, match := range pathVariable.FindAllStringSubmatchIndex(path, -1) {
+		out.WriteString(escapeLiteralPath(path[last:match[0]]))
+		name := path[match[2]:match[3]]
+		value, ok := values[name]
+		if !ok {
+			return "", fmt.Errorf("path parameter %q is required", name)
+		}
+		out.WriteString(value)
+		last = match[1]
+	}
+	out.WriteString(escapeLiteralPath(path[last:]))
+	return out.String(), nil
+}
+
+func escapeLiteralPath(path string) string {
+	if decoded, err := url.PathUnescape(path); err == nil {
+		return (&url.URL{Path: decoded, RawPath: path}).EscapedPath()
+	}
+	return (&url.URL{Path: path}).EscapedPath()
+}

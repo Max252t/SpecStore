@@ -28,13 +28,13 @@ jobs:
           fi
       - name: Lint
         run: make lint
-      - name: Test
+      - name: Test, including generated client calls
         run: go test -race ./...
       - name: Build
         run: make build
       - name: Start app and PostgreSQL
         run: docker compose up --build --wait --wait-timeout 60
-      - name: Test registry against PostgreSQL
+      - name: Test registry against PostgreSQL and build the downloaded Go client
         env:
           SPECSTORE_TEST_DATABASE_URL: postgres://specstore:specstore@127.0.0.1:5432/specstore?sslmode=disable
         run: go test -race -count=1 -run '^TestRegistryPostgres$' ./internal/handler

@@ -1,0 +1,111 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestDefaultServer(t *testing.T) {
+	client, err := NewClient("", nil)
+	if err != nil || client.baseURL.String() != "https://api.example.test/v1" {
+		t.Fatalf("default server = %v, %v", client, err)
+	}
+	if _, err := NewClient("/relative", nil); err == nil {
+		t.Fatal("expected a relative server URL to require an absolute override")
+	}
+}
+
+func TestCalls(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.EscapedPath() {
+		case "GET /v2/pets":
+			query := r.URL.Query()
+			if query.Get("limit") != "3" || query.Get("tenant") != "demo" ||
+				!reflect.DeepEqual(query["tags"], []string{"a+b", "x/y"}) || r.Header.Get("X-Trace") != "trace-1" {
+				t.Errorf("incorrect request metadata: %s %v", r.URL, r.Header)
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			io.WriteString(w, `[{"id":7,"name":"Wren","parent":{"id":8,"name":"Jay"}}]`)
+		case "GET /v2/pets/a%2Fb%3F":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":7,"name":"Wren"}`)
+		case "POST /v2/pets":
+			var body NewPet
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name != "Wren" ||
+				r.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("incorrect JSON body: %+v, %v", body, err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(201)
+			io.WriteString(w, `{"id":7,"name":"Wren"}`)
+		case "PUT /v2/pets/7":
+			var body NewPet
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name != "Jay" {
+				t.Errorf("incorrect update body: %+v, %v", body, err)
+			}
+			w.WriteHeader(204)
+		case "DELETE /v2/pets/7":
+			w.WriteHeader(204)
+		case "POST /v2/files":
+			data, err := io.ReadAll(r.Body)
+			if err != nil || string(data) != "raw input" || r.Header.Get("Content-Type") != "application/octet-stream" {
+				t.Errorf("incorrect raw request: %q, %v", data, err)
+			}
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(201)
+			io.WriteString(w, "file-id")
+		case "GET /v2/pets/fail":
+			w.Header().Set("X-Request-ID", "request-1")
+			w.WriteHeader(404)
+			io.WriteString(w, "missing")
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(srv.URL+"/v2?tenant=demo", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	limit, tags, trace := int32(3), []string{"a+b", "x/y"}, "trace-1"
+	list, err := c.ListPets(ctx, ListPetsRequest{Limit: &limit, Tags: &tags, XTrace: &trace})
+	if err != nil || list.StatusCode != 200 || len(list.Data) != 1 || list.Data[0].Parent.Name != "Jay" {
+		t.Fatalf("list failed: %+v, %v", list, err)
+	}
+	pet, err := c.GetPetsByID(ctx, GetPetsByIDRequest{ID: "a/b?"})
+	if err != nil || pet.Data.Name != "Wren" {
+		t.Fatalf("get failed: %+v, %v", pet, err)
+	}
+	created, err := c.CreatePet(ctx, CreatePetRequest{Body: NewPet{Name: "Wren"}})
+	if err != nil || created.StatusCode != 201 || created.Data.ID != 7 {
+		t.Fatalf("create failed: %+v, %v", created, err)
+	}
+	updated, err := c.UpdatePet(ctx, UpdatePetRequest{ID: "7", Body: &NewPet{Name: "Jay"}})
+	if err != nil || updated.StatusCode != 204 {
+		t.Fatalf("update failed: %+v, %v", updated, err)
+	}
+	deleted, err := c.DeletePet(ctx, DeletePetRequest{ID: "7"})
+	if err != nil || deleted.StatusCode != 204 {
+		t.Fatalf("delete failed: %+v, %v", deleted, err)
+	}
+	uploaded, err := c.UploadFile(ctx, UploadFileRequest{Body: strings.NewReader("raw input")})
+	if err != nil || string(uploaded.RawBody) != "file-id" {
+		t.Fatalf("raw upload failed: %+v, %v", uploaded, err)
+	}
+	_, err = c.GetPetsByID(ctx, GetPetsByIDRequest{ID: "fail"})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 404 || string(apiErr.Body) != "missing" ||
+		apiErr.Header.Get("X-Request-ID") != "request-1" {
+		t.Fatalf("incorrect HTTP error: %#v", err)
+	}
+}

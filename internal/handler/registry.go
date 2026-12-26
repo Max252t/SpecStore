@@ -32,6 +32,7 @@ func registerRegistry(router *gin.Engine, logger *slog.Logger, registry *service
 	postLimit := rate.NewLimiter(10, 20)
 	services.POST("", api.authenticate, limitPosts(postLimit), api.create)
 	services.POST("/:name/versions", api.authenticate, limitPosts(postLimit), api.upload)
+	services.POST("/:name/versions/:version/generate", api.authenticate, limitPosts(postLimit), api.generate)
 	services.PATCH("/:name", api.authenticate, api.update)
 	services.DELETE("/:name", api.authenticate, api.delete)
 
@@ -174,6 +175,8 @@ func (a registryHandler) fail(c *gin.Context, err error) {
 		writeError(c, http.StatusConflict, "conflict", "service name or specification version already exists")
 	case errors.Is(err, domain.ErrDiffTooComplex):
 		writeError(c, http.StatusUnprocessableEntity, "diff_too_complex", "specifications exceed the comparison limits")
+	case errors.Is(err, domain.ErrGenerationTooComplex):
+		writeError(c, http.StatusUnprocessableEntity, "generation_too_complex", "specification exceeds the Go client generation limits")
 	default:
 		a.logger.Error("registry request failed", "route", c.FullPath(), "error", err)
 		writeError(c, http.StatusInternalServerError, "internal_error", "internal server error")
