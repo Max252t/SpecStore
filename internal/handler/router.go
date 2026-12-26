@@ -7,13 +7,14 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Max252t/SpecStore/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-func New(logger *slog.Logger, ping func(context.Context) error) *gin.Engine {
-	registry := prometheus.NewRegistry()
+func New(logger *slog.Logger, ping func(context.Context) error, registry *service.Registry) *gin.Engine {
+	metrics := prometheus.NewRegistry()
 	labels := []string{"method", "route", "status"}
 	requests := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "specstore_http_requests_total",
@@ -23,7 +24,7 @@ func New(logger *slog.Logger, ping func(context.Context) error) *gin.Engine {
 		Name: "specstore_http_request_duration_seconds",
 		Help: "HTTP request duration in seconds.",
 	}, labels)
-	registry.MustRegister(requests, duration)
+	metrics.MustRegister(requests, duration)
 
 	router := gin.New()
 	router.HandleMethodNotAllowed = true
@@ -60,7 +61,8 @@ func New(logger *slog.Logger, ping func(context.Context) error) *gin.Engine {
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
-	router.GET("/metrics", gin.WrapH(promhttp.HandlerFor(registry, promhttp.HandlerOpts{})))
+	router.GET("/metrics", gin.WrapH(promhttp.HandlerFor(metrics, promhttp.HandlerOpts{})))
+	registerRegistry(router, logger, registry)
 	router.NoRoute(func(c *gin.Context) {
 		writeError(c, http.StatusNotFound, "not_found", "route not found")
 	})

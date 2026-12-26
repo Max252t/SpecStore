@@ -14,6 +14,8 @@ import (
 
 	"github.com/Max252t/SpecStore/internal/config"
 	"github.com/Max252t/SpecStore/internal/handler"
+	"github.com/Max252t/SpecStore/internal/repository"
+	"github.com/Max252t/SpecStore/internal/service"
 	"github.com/Max252t/SpecStore/migrations"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -40,8 +42,9 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, args []str
 	if len(args) == 1 && args[0] == "migrate" {
 		return migrations.Up(cfg.DatabaseURL)
 	}
-	if len(args) != 0 {
-		return errors.New("usage: specstore [migrate]")
+	createKey := len(args) == 3 && args[0] == "api-key" && args[1] == "create"
+	if len(args) != 0 && !createKey {
+		return errors.New("usage: specstore [migrate | api-key create <name>]")
 	}
 
 	db, err := pgxpool.New(ctx, cfg.DatabaseURL)
@@ -59,13 +62,22 @@ func run(ctx context.Context, cfg config.Config, logger *slog.Logger, args []str
 	if err := migrations.Up(cfg.DatabaseURL); err != nil {
 		return err
 	}
+	registry := service.NewRegistry(repository.NewPostgres(db))
+	if createKey {
+		key, err := registry.CreateKey(ctx, args[2])
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, key)
+		return err
+	}
 
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 	server := &http.Server{
-		Handler:           handler.New(logger, db.Ping),
+		Handler:           handler.New(logger, db.Ping, registry),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,

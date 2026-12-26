@@ -34,6 +34,10 @@ jobs:
         run: make build
       - name: Start app and PostgreSQL
         run: docker compose up --build --wait --wait-timeout 60
+      - name: Test registry against PostgreSQL
+        env:
+          SPECSTORE_TEST_DATABASE_URL: postgres://specstore:specstore@127.0.0.1:5432/specstore?sslmode=disable
+        run: go test -race -count=1 -run '^TestRegistryPostgres$' ./internal/handler
       - name: Verify endpoints and migrations
         run: |
           curl --fail --silent --show-error http://localhost:8080/healthz
