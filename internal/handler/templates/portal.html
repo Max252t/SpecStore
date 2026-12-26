@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API documentation · SpecStore</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #17283b; background: #f5f8fc; }
+    main { max-width: 46rem; margin: 4rem auto; padding: 0 1.25rem; }
+    h1 { font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.04em; }
+    ul { list-style: none; padding: 0; border-top: 1px solid #d5dee9; }
+    li { padding: 1.2rem 0; border-bottom: 1px solid #d5dee9; }
+    p { margin: .4rem 0 0; color: #40546b; overflow-wrap: anywhere; }
+    a { color: #034f89; text-underline-offset: .2em; }
+    .entry { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .75rem; align-items: baseline; }
+    .version { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+    @media (max-width: 36rem) { main { margin: 2rem auto; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>API documentation</h1>
+    {{if .}}
+    <ul>
+      {{range .}}
+      <li>
+        <div class="entry">
+          <strong>{{.Name}}</strong>
+          {{if .LatestVersion}}
+          <a class="version" href="/docs/{{pathSegment .Name}}/{{pathSegment .LatestVersion}}" aria-label="{{.Name}} documentation for {{.LatestVersion}}">{{.LatestVersion}}</a>
+          {{else}}
+          <span>No versions</span>
+          {{end}}
+        </div>
+        {{if .Description}}<p>{{.Description}}</p>{{end}}
+      </li>
+      {{end}}
+    </ul>
+    {{else}}
+    <p>No services have been registered.</p>
+    {{end}}
+  </main>
+</body>
+</html>

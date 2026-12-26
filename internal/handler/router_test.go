@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Max252t/SpecStore/internal/service"
 )
 
 func TestHealthEndpoints(t *testing.T) {
@@ -36,7 +38,7 @@ func TestHealthEndpoints(t *testing.T) {
 					t.Error("readiness check does not have a deadline")
 				}
 				return tt.dbErr
-			})
+			}, service.NewRegistry(nil))
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, httptest.NewRequest(tt.method, tt.path, nil))
 			if response.Code != tt.status || !strings.Contains(response.Body.String(), tt.body) {
@@ -53,7 +55,7 @@ func TestHealthEndpoints(t *testing.T) {
 func TestRequestMetrics(t *testing.T) {
 	router := New(slog.New(slog.NewTextHandler(io.Discard, nil)), func(context.Context) error {
 		return nil
-	})
+	}, service.NewRegistry(nil))
 	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
 	response := httptest.NewRecorder()
