@@ -15,12 +15,7 @@ var supportedVersion = regexp.MustCompile(`^3\.0\.[0-9]+$`)
 
 // Normalize validates a self-contained OpenAPI 3.0 document and returns its JSON representation.
 func Normalize(ctx context.Context, raw []byte) ([]byte, []string, error) {
-	loader := openapi3.NewLoader()
-	loader.Context = ctx
-	loader.ReadFromURIFunc = func(_ *openapi3.Loader, _ *url.URL) ([]byte, error) {
-		return nil, errors.New("external references are not supported")
-	}
-	doc, err := loader.LoadFromData(raw)
+	doc, err := Load(ctx, raw)
 	if err != nil {
 		return nil, validationDetails(err), nil
 	}
@@ -32,6 +27,16 @@ func Normalize(ctx context.Context, raw []byte) ([]byte, []string, error) {
 	}
 	normalized, err := json.Marshal(doc)
 	return normalized, nil, err
+}
+
+// Load parses a document and resolves its internal references.
+func Load(ctx context.Context, raw []byte) (*openapi3.T, error) {
+	loader := openapi3.NewLoader()
+	loader.Context = ctx
+	loader.ReadFromURIFunc = func(_ *openapi3.Loader, _ *url.URL) ([]byte, error) {
+		return nil, errors.New("external references are not supported")
+	}
+	return loader.LoadFromData(raw)
 }
 
 func validationDetails(err error) []string {
