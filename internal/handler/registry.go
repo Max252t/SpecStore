@@ -27,6 +27,7 @@ func registerRegistry(router *gin.Engine, logger *slog.Logger, registry *service
 	services.GET("/:name/versions", api.listVersions)
 	services.GET("/:name/versions/:version", api.rawSpec)
 	services.GET("/:name/versions/:version/spec.json", api.jsonSpec)
+	services.GET("/:name/diff", api.diff)
 
 	postLimit := rate.NewLimiter(10, 20)
 	services.POST("", api.authenticate, limitPosts(postLimit), api.create)
@@ -171,6 +172,8 @@ func (a registryHandler) fail(c *gin.Context, err error) {
 		writeError(c, http.StatusNotFound, "not_found", "service or specification version not found")
 	case errors.Is(err, domain.ErrConflict):
 		writeError(c, http.StatusConflict, "conflict", "service name or specification version already exists")
+	case errors.Is(err, domain.ErrDiffTooComplex):
+		writeError(c, http.StatusUnprocessableEntity, "diff_too_complex", "specifications exceed the comparison limits")
 	default:
 		a.logger.Error("registry request failed", "route", c.FullPath(), "error", err)
 		writeError(c, http.StatusInternalServerError, "internal_error", "internal server error")

@@ -141,14 +141,15 @@ func TestRegistryPostgres(t *testing.T) {
 	if !json.Valid(normalized) || !bytes.Contains(normalized, []byte(`#/components/schemas/Pet`)) {
 		t.Fatalf("normalized spec lost its internal reference: %s", normalized)
 	}
-	upload(key, "1.9.0", normalized, 201)
+	olderSpec := bytes.Replace(normalized, []byte(`"/pets"`), []byte(`"/animals"`), 1)
+	upload(key, "1.9.0", olderSpec, 201)
 	upload(key, "1.10.0", normalized, 409)
 	original := send("GET", specPath, "", "", nil, 200)
 	if !bytes.Equal(original.Body.Bytes(), yamlSpec) || original.Header().Get("Content-Type") != "application/yaml" {
 		t.Fatal("the raw specification was changed or served with the wrong media type")
 	}
 	rawJSON := send("GET", servicePath+"/versions/1.9.0", "", "", nil, 200)
-	if rawJSON.Header().Get("Content-Type") != "application/json" || !bytes.Equal(rawJSON.Body.Bytes(), normalized) {
+	if rawJSON.Header().Get("Content-Type") != "application/json" || !bytes.Equal(rawJSON.Body.Bytes(), olderSpec) {
 		t.Fatal("the raw JSON specification was changed or served with the wrong media type")
 	}
 	var versions []domain.Version
@@ -159,6 +160,31 @@ func TestRegistryPostgres(t *testing.T) {
 	if len(versions) != 2 || versions[0].Version != "1.10.0" || versions[1].Version != "1.9.0" {
 		t.Fatalf("unexpected version order: %+v", versions)
 	}
+
+	diffPath := servicePath + "/diff"
+	comparison := diffPath + "?from=1.9.0&to=1.10.0"
+	var diffResult domain.DiffResult
+	if err := json.Unmarshal(send("GET", comparison, "", "", nil, 200).Body.Bytes(), &diffResult); err != nil {
+		t.Fatal(err)
+	}
+	if diffResult.Service != name || diffResult.From != "1.9.0" || diffResult.To != "1.10.0" ||
+		diffResult.Summary != (domain.DiffSummary{Breaking: 1, NonBreaking: 1}) || len(diffResult.Changes) != 2 {
+		t.Fatalf("unexpected version diff: %+v", diffResult)
+	}
+	if change := diffResult.Changes[0]; change.Location != "/paths/~1animals" ||
+		change.Kind != "path_removed" || change.Classification != domain.Breaking {
+		t.Fatalf("expected a breaking removal of /animals, got %+v", change)
+	}
+	markdown := send("GET", comparison+"&format=markdown", "", "", nil, 200)
+	if markdown.Header().Get("Content-Type") != "text/markdown; charset=utf-8" {
+		t.Fatalf("incorrect Markdown content type: %s", markdown.Header().Get("Content-Type"))
+	}
+	expectText(markdown, "Breaking: 1")
+	expectText(markdown, "path removed")
+	expectText(send("GET", diffPath+"?from=1.9.0&to=1.9.0", "", "", nil, 200), `"changes":[]`)
+	send("GET", diffPath+"?from=1.9.0", "", "", nil, 400)
+	send("GET", comparison+"&format=xml", "", "", nil, 400)
+	send("GET", diffPath+"?from=1.8.0&to=1.10.0", "", "", nil, 404)
 
 	portal := send("GET", "/docs", "", "", nil, 200)
 	expectText(portal, docsPath)
@@ -172,6 +198,7 @@ func TestRegistryPostgres(t *testing.T) {
 	send("GET", servicePath, "", "", nil, 404)
 	send("GET", specPath, "", "", nil, 404)
 	send("GET", docsPath, "", "", nil, 404)
+	send("GET", comparison, "", "", nil, 404)
 	upload(key, "1.11.0", yamlSpec, 404)
 	if strings.Contains(send("GET", "/docs", "", "", nil, 200).Body.String(), name) {
 		t.Fatal("deleted service is still listed in the documentation portal")
