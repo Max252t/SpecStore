@@ -1,17 +1,21 @@
 package handler
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"mime/multipart"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -186,6 +190,21 @@ func TestRegistryPostgres(t *testing.T) {
 	send("GET", comparison+"&format=xml", "", "", nil, 400)
 	send("GET", diffPath+"?from=1.8.0&to=1.10.0", "", "", nil, 404)
 
+	generatePath := specPath + "/generate"
+	const goLanguage = `{"language":"go"}`
+	send("POST", generatePath, "", "application/json", strings.NewReader(goLanguage), 401)
+	expectText(send("POST", generatePath, key, "application/json", strings.NewReader(`{"language":"typescript"}`), 400), "unsupported_language")
+	send("POST", servicePath+"/versions/1.8.0/generate", key, "application/json", strings.NewReader(goLanguage), 404)
+	generated := send("POST", generatePath, key, "application/json", strings.NewReader(goLanguage), 200)
+	if generated.Header().Get("Content-Type") != "application/zip" ||
+		!strings.Contains(generated.Header().Get("Content-Disposition"), name+"-1.10.0-go-client.zip") {
+		t.Fatalf("unexpected ZIP headers: %v", generated.Header())
+	}
+	repeated := send("POST", generatePath, key, "application/json", strings.NewReader(goLanguage), 200)
+	if !bytes.Equal(generated.Body.Bytes(), repeated.Body.Bytes()) {
+		t.Fatal("regenerating the same version changed the ZIP bytes")
+	}
+
 	portal := send("GET", "/docs", "", "", nil, 200)
 	expectText(portal, docsPath)
 	expectText(portal, "&lt;b&gt;Updated&lt;/b&gt;")
@@ -199,6 +218,7 @@ func TestRegistryPostgres(t *testing.T) {
 	send("GET", specPath, "", "", nil, 404)
 	send("GET", docsPath, "", "", nil, 404)
 	send("GET", comparison, "", "", nil, 404)
+	send("POST", generatePath, key, "application/json", strings.NewReader(goLanguage), 404)
 	upload(key, "1.11.0", yamlSpec, 404)
 	if strings.Contains(send("GET", "/docs", "", "", nil, 200).Body.String(), name) {
 		t.Fatal("deleted service is still listed in the documentation portal")
@@ -211,4 +231,39 @@ func TestRegistryPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	send("POST", "/services", key, "application/json", strings.NewReader(payload), 401)
+	buildDownloadedClient(t, generated.Body.Bytes())
+}
+
+func buildDownloadedClient(t *testing.T, data []byte) {
+	t.Helper()
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archive.File) != 2 || archive.File[0].Name != "go.mod" || archive.File[1].Name != "client.go" {
+		t.Fatalf("unexpected generated ZIP layout: %v", archive.File)
+	}
+	dir := t.TempDir()
+	for _, file := range archive.File {
+		reader, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(reader)
+		if err := errors.Join(err, reader.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if file.Name == "client.go" && !bytes.Contains(content, []byte("func (c *Client) ListPets(")) {
+			t.Fatal("downloaded client is missing the Petstore GET operation")
+		}
+		if err := os.WriteFile(filepath.Join(dir, file.Name), content, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "./...")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("downloaded Go client failed to build: %v\n%s", err, output)
+	}
 }

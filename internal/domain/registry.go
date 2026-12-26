@@ -6,9 +6,10 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("record not found")
-	ErrConflict     = errors.New("record already exists")
-	ErrUnauthorized = errors.New("invalid or inactive API key")
+	ErrNotFound             = errors.New("record not found")
+	ErrConflict             = errors.New("record already exists")
+	ErrUnauthorized         = errors.New("invalid or inactive API key")
+	ErrGenerationTooComplex = errors.New("Go client generation limits exceeded")
 )
 
 type Service struct {
