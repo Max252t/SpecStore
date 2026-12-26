@@ -82,8 +82,11 @@ func (p *Postgres) InsertSpec(ctx context.Context, name string, spec domain.Spec
 	return record, databaseError("store specification", err)
 }
 
-func (p *Postgres) Versions(ctx context.Context, serviceID int64) ([]domain.Version, error) {
-	rows, err := p.db.Query(ctx, "SELECT "+versionColumns+" FROM spec_versions WHERE service_id = $1", serviceID)
+const versionOrder = `specstore_semver_key(version) COLLATE "C" DESC, version COLLATE "C" DESC`
+
+func (p *Postgres) Versions(ctx context.Context, serviceID int64, limit, offset int) ([]domain.Version, error) {
+	rows, err := p.db.Query(ctx, "SELECT "+versionColumns+` FROM spec_versions
+		WHERE service_id = $1 ORDER BY `+versionOrder+` LIMIT NULLIF($2::bigint, 0) OFFSET $3`, serviceID, limit, offset)
 	if err != nil {
 		return nil, databaseError("list specification versions", err)
 	}
@@ -115,14 +118,16 @@ func (p *Postgres) CheckVersion(ctx context.Context, serviceName, version string
 
 func (p *Postgres) Documentation(ctx context.Context) ([]domain.DocumentedService, error) {
 	rows, err := p.db.Query(ctx, `
-		SELECT s.name, coalesce(s.description, ''), ARRAY(SELECT version FROM spec_versions v WHERE v.service_id = s.id)
+		SELECT s.name, coalesce(s.description, ''), coalesce((
+			SELECT version FROM spec_versions WHERE service_id = s.id ORDER BY `+versionOrder+` LIMIT 1
+		), '')
 		FROM services s WHERE s.deleted_at IS NULL ORDER BY s.name`)
 	if err != nil {
 		return nil, databaseError("list documented services", err)
 	}
 	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.DocumentedService, error) {
 		var record domain.DocumentedService
-		err := row.Scan(&record.Name, &record.Description, &record.Versions)
+		err := row.Scan(&record.Name, &record.Description, &record.LatestVersion)
 		return record, err
 	})
 	return records, databaseError("read documented services", err)

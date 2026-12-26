@@ -18,16 +18,41 @@ import (
 )
 
 const defaultBaseURL = {{quote .BaseURL}}
+const defaultMaxResponseBytes = 16 << 20
 
 // Client calls the API described by the OpenAPI contract.
 type Client struct {
 	baseURL *url.URL
 	httpClient *http.Client
+	maxResponseBytes int64
+	streamResponses bool
+}
+
+// ClientOption configures a generated client before use.
+type ClientOption func(*Client) error
+
+// WithMaxResponseBytes sets the maximum buffered success body, in bytes.
+func WithMaxResponseBytes(limit int64) ClientOption {
+	return func(c *Client) error {
+		if limit <= 0 || limit == 1<<63-1 {
+			return fmt.Errorf("response limit must be positive and below MaxInt64")
+		}
+		c.maxResponseBytes = limit
+		return nil
+	}
+}
+
+// WithStreamingResponses returns successful bodies as streams owned by the caller.
+func WithStreamingResponses() ClientOption {
+	return func(c *Client) error {
+		c.streamResponses = true
+		return nil
+	}
 }
 
 // NewClient accepts an absolute base URL. An empty value uses the first server
 // declared in the contract. A nil httpClient uses http.DefaultClient.
-func NewClient(baseURL string, httpClient *http.Client) (*Client, error) {
+func NewClient(baseURL string, httpClient *http.Client, options ...ClientOption) (*Client, error) {
 	if baseURL == "" {
 		baseURL = defaultBaseURL
 	}
@@ -39,16 +64,35 @@ func NewClient(baseURL string, httpClient *http.Client) (*Client, error) {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return &Client{baseURL: parsed, httpClient: httpClient}, nil
+	client := &Client{baseURL: parsed, httpClient: httpClient, maxResponseBytes: defaultMaxResponseBytes}
+	for _, option := range options {
+		if option != nil {
+			if err := option(client); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return client, nil
 }
 
 // Response contains the HTTP metadata and original success body. Data is
-// populated for documented JSON success responses with a common Go type.
+// populated for documented JSON success responses with a common Go type. In
+// streaming mode, Body replaces Data and RawBody, and the caller must close it.
 type Response[T any] struct {
 	StatusCode int
 	Header http.Header
 	Data T
 	RawBody []byte
+	Body io.ReadCloser
+}
+
+// ResponseTooLargeError reports a successful body above the configured buffer limit.
+type ResponseTooLargeError struct {
+	Limit int64
+}
+
+func (e *ResponseTooLargeError) Error() string {
+	return fmt.Sprintf("response body exceeds %d bytes", e.Limit)
 }
 
 // APIError describes an HTTP response outside the 2xx range.
@@ -143,6 +187,9 @@ func call[T any](c *Client, ctx context.Context, method, path string, params []w
 	if err != nil {
 		return nil, err
 	}
+	if c.streamResponses && reply.StatusCode >= 200 && reply.StatusCode < 300 {
+		return &Response[T]{StatusCode: reply.StatusCode, Header: reply.Header, Body: reply.Body}, nil
+	}
 	defer reply.Body.Close()
 	if reply.StatusCode < 200 || reply.StatusCode >= 300 {
 		const maxErrorBody = 64 << 10
@@ -152,9 +199,15 @@ func call[T any](c *Client, ctx context.Context, method, path string, params []w
 			Body: data[:min(len(data), maxErrorBody)], Truncated: len(data) > maxErrorBody,
 		}
 	}
-	data, err := io.ReadAll(reply.Body)
+	if reply.ContentLength > c.maxResponseBytes {
+		return nil, &ResponseTooLargeError{Limit: c.maxResponseBytes}
+	}
+	data, err := io.ReadAll(io.LimitReader(reply.Body, c.maxResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
+	}
+	if int64(len(data)) > c.maxResponseBytes {
+		return nil, &ResponseTooLargeError{Limit: c.maxResponseBytes}
 	}
 	result := &Response[T]{StatusCode: reply.StatusCode, Header: reply.Header, RawBody: data}
 	if len(data) != 0 && shouldDecodeJSON(reply.StatusCode, reply.Header.Get("Content-Type"), jsonStatuses) {

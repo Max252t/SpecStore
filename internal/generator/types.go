@@ -54,29 +54,48 @@ func operationName(method, path string) string {
 }
 
 type typeRenderer struct {
-	ctx    context.Context
-	names  map[string]string
-	active map[*openapi3.Schema]bool
-	work   int
-	err    error
+	ctx        context.Context
+	names      map[string]string
+	inputNames map[string]string
+	active     map[*openapi3.Schema]bool
+	work       int
+	err        error
 }
 
-func (t *typeRenderer) render(ref *openapi3.SchemaRef) string {
+func (t *typeRenderer) render(ref *openapi3.SchemaRef, scope modelScope) string {
+	result := t.renderValue(ref, scope)
+	if schema := schemaValue(ref); schema != nil && schema.Nullable && len(schema.Type.Slice()) != 0 {
+		return pointerType(result)
+	}
+	return result
+}
+
+func pointerType(goType string) string {
+	if strings.HasPrefix(goType, "*") {
+		return goType
+	}
+	return "*" + goType
+}
+
+func (t *typeRenderer) renderValue(ref *openapi3.SchemaRef, scope modelScope) string {
 	if ref == nil {
 		return "any"
 	}
 	if key, ok := strings.CutPrefix(ref.Ref, "#/components/schemas/"); ok {
 		if decoded, err := url.PathUnescape(key); err == nil {
 			key = strings.ReplaceAll(strings.ReplaceAll(decoded, "~1", "/"), "~0", "~")
+			if scope == requestModel && t.inputNames[key] != "" {
+				return t.inputNames[key]
+			}
 			if name := t.names[key]; name != "" {
 				return name
 			}
 		}
 	}
-	return t.expand(ref.Value)
+	return t.expand(ref.Value, scope)
 }
 
-func (t *typeRenderer) expand(schema *openapi3.Schema) string {
+func (t *typeRenderer) expand(schema *openapi3.Schema, scope modelScope) string {
 	if schema == nil || t.active[schema] || t.err != nil {
 		return "any"
 	}
@@ -96,9 +115,9 @@ func (t *typeRenderer) expand(schema *openapi3.Schema) string {
 	case len(schema.OneOf) != 0 || len(schema.AnyOf) != 0 || len(schema.AllOf) != 0:
 		return "any"
 	case schema.Type.Is("array"):
-		return "[]" + t.render(schema.Items)
+		return "[]" + t.render(schema.Items, scope)
 	case schema.Type.Is("object") || len(schema.Properties) != 0 || schema.AdditionalProperties.Schema != nil:
-		return t.object(schema)
+		return t.object(schema, scope)
 	case schema.Type.Is("integer"):
 		if schema.Format == "int32" {
 			return "int32"
@@ -118,17 +137,17 @@ func (t *typeRenderer) expand(schema *openapi3.Schema) string {
 	}
 }
 
-func (t *typeRenderer) object(schema *openapi3.Schema) string {
+func (t *typeRenderer) object(schema *openapi3.Schema, scope modelScope) string {
 	additional := schema.AdditionalProperties
 	if len(schema.Properties) == 0 {
-		return "map[string]" + t.render(additional.Schema)
+		return "map[string]" + t.render(additional.Schema, scope)
 	}
 	if additional.Schema != nil || additional.Has != nil && *additional.Has {
 		return "map[string]any"
 	}
 	keys := slices.Sorted(maps.Keys(schema.Properties))
 	for _, name := range keys {
-		if !jsonTagName(name) {
+		if !hiddenProperty(schemaValue(schema.Properties[name]), scope) && !jsonTagName(name) {
 			return "map[string]any"
 		}
 	}
@@ -137,16 +156,18 @@ func (t *typeRenderer) object(schema *openapi3.Schema) string {
 	out.WriteString("struct {\n")
 	for _, name := range keys {
 		ref := schema.Properties[name]
+		if hiddenProperty(schemaValue(ref), scope) {
+			continue
+		}
 		required := slices.Contains(schema.Required, name)
-		goType := t.render(ref)
+		goType := t.render(ref, scope)
 		tag := name
 		if !required {
 			tag += ",omitempty"
 		}
 		// A referenced object can point back to this type. A pointer keeps the struct finite.
-		value := schemaValue(ref)
-		if !required || (ref != nil && ref.Ref != "") || (value != nil && value.Nullable) {
-			goType = "*" + goType
+		if !required || (ref != nil && ref.Ref != "") {
+			goType = pointerType(goType)
 		}
 		out.WriteString(used.claim(exportedName(name, "Field")) + " " + goType + " ")
 		out.WriteString(strconv.Quote("json:" + strconv.Quote(tag)))

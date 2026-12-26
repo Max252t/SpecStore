@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Max252t/SpecStore/internal/domain"
@@ -91,6 +92,61 @@ func TestInheritedParameterOverride(t *testing.T) {
 	}
 }
 
+func TestParameterEncoding(t *testing.T) {
+	const at = "/paths/~1pets/get/parameters/query/ids"
+	arrayParam := func(style string, explode *bool) *openapi3.T {
+		p := openapi3.NewQueryParameter("ids").WithSchema(array(openapi3.NewIntegerSchema()))
+		p.Style, p.Explode = style, explode
+		return document(parameter(p), nil)
+	}
+	on, off := true, false
+	for _, tt := range []struct {
+		name     string
+		from, to *openapi3.T
+		want     []domain.Change
+	}{
+		{"explicit default", arrayParam("", nil), arrayParam("form", &on), []domain.Change{}},
+		{"explode", arrayParam("", nil), arrayParam("form", &off), []domain.Change{
+			{Kind: "parameter_explode_changed", Classification: domain.Breaking, Location: at, Before: "true", After: "false"},
+		}},
+		{"style", arrayParam("form", &off), arrayParam("pipeDelimited", nil), []domain.Change{
+			{Kind: "parameter_style_changed", Classification: domain.Breaking, Location: at, Before: "form", After: "pipeDelimited"},
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Compare(t.Context(), tt.from, tt.to)
+			if err != nil || !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %+v, %v, want %+v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestNullableCompatibility(t *testing.T) {
+	plain, nullable := openapi3.NewIntegerSchema(), openapi3.NewIntegerSchema()
+	nullable.Nullable = true
+	requestDoc := func(s *openapi3.Schema) *openapi3.T { return document(withBody(array(s), false), nil) }
+	responseDoc := func(s *openapi3.Schema) *openapi3.T { return document(withResponse(array(s)), nil) }
+	for _, tt := range []struct {
+		name          string
+		from, to      *openapi3.T
+		class         domain.Classification
+		before, after string
+	}{
+		{"narrow request", requestDoc(nullable), requestDoc(plain), domain.Breaking, "true", "false"},
+		{"widen request", requestDoc(plain), requestDoc(nullable), domain.NonBreaking, "false", "true"},
+		{"narrow response", responseDoc(nullable), responseDoc(plain), domain.NonBreaking, "true", "false"},
+		{"widen response", responseDoc(plain), responseDoc(nullable), domain.Breaking, "false", "true"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Compare(t.Context(), tt.from, tt.to)
+			if err != nil || len(got) != 1 || got[0].Kind != "nullable_changed" || got[0].Classification != tt.class ||
+				got[0].Before != tt.before || got[0].After != tt.after || !strings.HasSuffix(got[0].Location, "/items") {
+				t.Fatalf("unexpected nullable diff: %+v, %v", got, err)
+			}
+		})
+	}
+}
 func TestReferencedAndRecursiveSchemas(t *testing.T) {
 	const raw = `{
 		"openapi":"3.0.3","info":{"title":"Pets","version":"1"},

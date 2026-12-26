@@ -43,7 +43,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NewPet'
+              $ref: '#/components/schemas/Pet'
       responses:
         '201':
           description: Created
@@ -107,13 +107,22 @@ components:
   schemas:
     Pet:
       type: object
-      required: [id, name]
+      required: [id, name, secret, readings]
       properties:
         id:
           type: integer
           format: int64
+          readOnly: true
         name:
           type: string
+        secret:
+          type: string
+          writeOnly: true
+        readings:
+          type: array
+          items:
+            type: integer
+            nullable: true
         parent:
           $ref: '#/components/schemas/Pet'
     NewPet:

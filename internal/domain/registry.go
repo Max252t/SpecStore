@@ -51,6 +51,5 @@ type Spec struct {
 type DocumentedService struct {
 	Name          string
 	Description   string
-	Versions      []string
 	LatestVersion string
 }

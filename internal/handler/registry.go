@@ -81,10 +81,8 @@ func (a registryHandler) create(c *gin.Context) {
 }
 
 func (a registryHandler) list(c *gin.Context) {
-	limit, limitErr := strconv.Atoi(c.DefaultQuery("limit", "20"))
-	offset, offsetErr := strconv.Atoi(c.DefaultQuery("offset", "0"))
-	if limitErr != nil || offsetErr != nil || limit < 1 || limit > 100 || offset < 0 {
-		writeError(c, http.StatusBadRequest, "invalid_request", "limit must be 1–100 and offset must be non-negative")
+	limit, offset, ok := readPage(c, false)
+	if !ok {
 		return
 	}
 	results, err := a.registry.List(c.Request.Context(), limit, offset)
@@ -95,8 +93,26 @@ func (a registryHandler) list(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"services": results, "limit": limit, "offset": offset})
 }
 
+func readPage(c *gin.Context, optional bool) (int, int, bool) {
+	query := c.Request.URL.Query()
+	if optional && !query.Has("limit") && !query.Has("offset") {
+		return 0, 0, true
+	}
+	limit, limitErr := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	offset, offsetErr := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	if limitErr != nil || offsetErr != nil || limit < 1 || limit > 100 || offset < 0 {
+		writeError(c, http.StatusBadRequest, "invalid_request", "limit must be 1–100 and offset must be non-negative")
+		return 0, 0, false
+	}
+	return limit, offset, true
+}
+
 func (a registryHandler) card(c *gin.Context) {
-	result, err := a.registry.Card(c.Request.Context(), c.Param("name"))
+	limit, offset, ok := readPage(c, true)
+	if !ok {
+		return
+	}
+	result, err := a.registry.Card(c.Request.Context(), c.Param("name"), limit, offset)
 	if err != nil {
 		a.fail(c, err)
 		return
@@ -126,7 +142,11 @@ func (a registryHandler) delete(c *gin.Context) {
 }
 
 func (a registryHandler) listVersions(c *gin.Context) {
-	versions, err := a.registry.Versions(c.Request.Context(), c.Param("name"))
+	limit, offset, ok := readPage(c, true)
+	if !ok {
+		return
+	}
+	versions, err := a.registry.Versions(c.Request.Context(), c.Param("name"), limit, offset)
 	if err != nil {
 		a.fail(c, err)
 		return

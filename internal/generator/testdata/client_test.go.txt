@@ -32,15 +32,21 @@ func TestCalls(t *testing.T) {
 				t.Errorf("incorrect request metadata: %s %v", r.URL, r.Header)
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			io.WriteString(w, `[{"id":7,"name":"Wren","parent":{"id":8,"name":"Jay"}}]`)
+			io.WriteString(w, `[{"id":7,"name":"Wren","secret":"ignored","readings":[10,null,0],"parent":{"id":8,"name":"Jay"}}]`)
 		case "GET /v2/pets/a%2Fb%3F":
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"id":7,"name":"Wren"}`)
 		case "POST /v2/pets":
-			var body NewPet
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name != "Wren" ||
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["name"] != "Wren" || body["secret"] != "write" ||
 				r.Header.Get("Content-Type") != "application/json" {
 				t.Errorf("incorrect JSON body: %+v, %v", body, err)
+			}
+			if _, sentID := body["id"]; sentID {
+				t.Error("request included the read-only id")
+			}
+			if values, ok := body["readings"].([]any); !ok || !reflect.DeepEqual(values, []any{float64(10), nil, float64(0)}) {
+				t.Errorf("nullable request readings were changed: %+v", body["readings"])
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(201)
@@ -82,11 +88,19 @@ func TestCalls(t *testing.T) {
 	if err != nil || list.StatusCode != 200 || len(list.Data) != 1 || list.Data[0].Parent.Name != "Jay" {
 		t.Fatalf("list failed: %+v, %v", list, err)
 	}
+	readings := list.Data[0].Readings
+	if len(readings) != 3 || readings[0] == nil || *readings[0] != 10 ||
+		readings[1] != nil || readings[2] == nil || *readings[2] != 0 {
+		t.Fatalf("nullable readings lost null or zero: %+v", readings)
+	}
+	if _, ok := reflect.TypeOf(Pet{}).FieldByName("Secret"); ok {
+		t.Fatal("response model exposes a write-only property")
+	}
 	pet, err := c.GetPetsByID(ctx, GetPetsByIDRequest{ID: "a/b?"})
 	if err != nil || pet.Data.Name != "Wren" {
 		t.Fatalf("get failed: %+v, %v", pet, err)
 	}
-	created, err := c.CreatePet(ctx, CreatePetRequest{Body: NewPet{Name: "Wren"}})
+	created, err := c.CreatePet(ctx, CreatePetRequest{Body: PetInput{Name: "Wren", Secret: "write", Readings: readings}})
 	if err != nil || created.StatusCode != 201 || created.Data.ID != 7 {
 		t.Fatalf("create failed: %+v, %v", created, err)
 	}
@@ -107,5 +121,45 @@ func TestCalls(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != 404 || string(apiErr.Body) != "missing" ||
 		apiErr.Header.Get("X-Request-ID") != "request-1" {
 		t.Fatalf("incorrect HTTP error: %#v", err)
+	}
+}
+
+func TestResponseSizeAndStreaming(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		if r.URL.Query().Get("limit") == "1" {
+			io.WriteString(w, "1234")
+			return
+		}
+		http.NewResponseController(w).Flush()
+		io.WriteString(w, "123456")
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	buffered, err := NewClient(server.URL, server.Client(), WithMaxResponseBytes(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := int32(1)
+	exact, err := buffered.ListPets(ctx, ListPetsRequest{Limit: &one})
+	if err != nil || string(exact.RawBody) != "1234" || exact.Body != nil {
+		t.Fatalf("unexpected result at the buffer limit: %+v, %v", exact, err)
+	}
+	_, err = buffered.ListPets(ctx, ListPetsRequest{})
+	var tooLarge *ResponseTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Limit != 4 {
+		t.Fatalf("expected a size error for a chunked body, got %v", err)
+	}
+	streaming, err := NewClient(server.URL, server.Client(), WithMaxResponseBytes(4), WithStreamingResponses())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := streaming.ListPets(ctx, ListPetsRequest{})
+	if err != nil || response.Body == nil || response.RawBody != nil || response.Data != nil {
+		t.Fatalf("expected an unbuffered response, got %+v, %v", response, err)
+	}
+	data, err := io.ReadAll(response.Body)
+	if err := errors.Join(err, response.Body.Close()); err != nil || string(data) != "123456" {
+		t.Fatalf("unexpected stream contents: %q, %v", data, err)
 	}
 }

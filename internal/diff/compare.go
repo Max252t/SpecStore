@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Max252t/SpecStore/internal/domain"
+	"github.com/Max252t/SpecStore/internal/openapi"
 	"github.com/getkin/kin-openapi/openapi3"
 )
 
@@ -148,10 +149,30 @@ func (c *comparison) parameters(location string, from, to map[string]*openapi3.P
 		default:
 			c.deprecation("parameter", at, a.Deprecated, b.Deprecated)
 			c.requirement("parameter", at, a.Required, b.Required, request)
+			c.parameterEncoding(at, a, b)
 			c.schema(at+"/schema", value(a.Schema), value(b.Schema), request)
 			c.content(at+"/content", a.Content, b.Content, request)
 		}
 	}
+}
+
+func (c *comparison) parameterEncoding(location string, from, to *openapi3.Parameter) {
+	if len(from.Content) != 0 || len(to.Content) != 0 {
+		return
+	}
+	oldStyle, oldExplode := openapi.ParameterEncoding(from)
+	newStyle, newExplode := openapi.ParameterEncoding(to)
+	if oldStyle != newStyle {
+		c.change("parameter_style_changed", domain.Breaking, location, oldStyle, newStyle)
+	}
+	if oldExplode != newExplode && (canExplode(from.Schema) || canExplode(to.Schema)) {
+		c.change("parameter_explode_changed", domain.Breaking, location, strconv.FormatBool(oldExplode), strconv.FormatBool(newExplode))
+	}
+}
+
+func canExplode(ref *openapi3.SchemaRef) bool {
+	schema := value(ref)
+	return schema == nil || len(schema.Type.Slice()) == 0 || schema.Type.Is("array") || schema.Type.Is("object")
 }
 
 func (c *comparison) requestBody(location string, from, to *openapi3.RequestBodyRef) {

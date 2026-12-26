@@ -16,6 +16,7 @@ import (
 	"text/template"
 
 	"github.com/Max252t/SpecStore/internal/domain"
+	"github.com/Max252t/SpecStore/internal/openapi"
 	"github.com/getkin/kin-openapi/openapi3"
 )
 
@@ -110,9 +111,13 @@ func GoClient(ctx context.Context, service string, doc *openapi3.T) ([]byte, err
 
 func buildClient(ctx context.Context, doc *openapi3.T) (goClient, error) {
 	types := typeRenderer{
-		ctx: ctx, names: make(map[string]string), active: make(map[*openapi3.Schema]bool),
+		ctx: ctx, names: make(map[string]string), inputNames: make(map[string]string),
+		active: make(map[*openapi3.Schema]bool),
 	}
-	symbols := names{"Client": true, "NewClient": true, "Response": true, "APIError": true}
+	symbols := names{
+		"Client": true, "NewClient": true, "Response": true, "APIError": true, "ClientOption": true,
+		"ResponseTooLargeError": true, "WithMaxResponseBytes": true, "WithStreamingResponses": true,
+	}
 	methods := names{}
 	result := goClient{BaseURL: defaultServer(doc.Servers)}
 	if doc.Components != nil {
@@ -121,11 +126,24 @@ func buildClient(ctx context.Context, doc *openapi3.T) (goClient, error) {
 		for _, key := range keys {
 			types.names[key] = symbols.claim(exportedName(key, "Model"))
 		}
+		projected, err := projectedSchemas(ctx, schemas)
+		if err != nil {
+			return goClient{}, err
+		}
+		for _, key := range keys {
+			if projected[schemaValue(schemas[key])] {
+				types.inputNames[key] = symbols.claim(types.names[key] + "Input")
+			}
+		}
 		for _, key := range keys {
 			if err := ctx.Err(); err != nil {
 				return goClient{}, err
 			}
-			result.Models = append(result.Models, model{types.names[key], types.expand(schemaValue(schemas[key]))})
+			schema := schemaValue(schemas[key])
+			result.Models = append(result.Models, model{types.names[key], types.expand(schema, responseModel)})
+			if input := types.inputNames[key]; input != "" {
+				result.Models = append(result.Models, model{input, types.expand(schema, requestModel)})
+			}
 		}
 	}
 	paths := doc.Paths.Map()
@@ -173,26 +191,16 @@ func buildOperation(types *typeRenderer, op *openapi3.Operation, inherited opena
 	}
 	for _, key := range slices.Sorted(maps.Keys(params)) {
 		p := params[key]
-		style := p.Style
-		if style == "" {
-			style = "simple"
-			if p.In == "query" || p.In == "cookie" {
-				style = "form"
-			}
-		}
-		explode := style == "form" || style == "deepObject"
-		if p.Explode != nil {
-			explode = *p.Explode
-		}
+		style, explode := openapi.ParameterEncoding(p)
 		ref := p.Schema
 		content := jsonMedia(p.Content)
 		if content != "" {
 			ref = p.Content[content].Schema
 		}
 		required := p.Required || p.In == "path"
-		paramType := types.render(ref)
+		paramType := types.render(ref, requestModel)
 		if !required {
-			paramType = "*" + paramType
+			paramType = pointerType(paramType)
 		}
 		result.Parameters = append(result.Parameters, parameter{
 			Field: fields.claim(exportedName(p.Name, "Parameter")), Type: paramType,
@@ -203,9 +211,9 @@ func buildOperation(types *typeRenderer, op *openapi3.Operation, inherited opena
 		body := op.RequestBody.Value
 		result.BodyRequired = body.Required
 		if media := jsonMedia(body.Content); media != "" {
-			result.BodyMedia, result.BodyType = media, types.render(body.Content[media].Schema)
+			result.BodyMedia, result.BodyType = media, types.render(body.Content[media].Schema, requestModel)
 			if !body.Required {
-				result.BodyType = "*" + result.BodyType
+				result.BodyType = pointerType(result.BodyType)
 			}
 		} else if keys := slices.Sorted(maps.Keys(body.Content)); len(keys) != 0 {
 			result.BodyMedia, result.BodyType, result.RawBody = keys[0], "io.Reader", true
@@ -231,7 +239,7 @@ func responseType(types *typeRenderer, responses map[string]*openapi3.ResponseRe
 			if !isJSON(media) || content == nil || content.Schema == nil {
 				continue
 			}
-			current := types.render(content.Schema)
+			current := types.render(content.Schema, responseModel)
 			if result != "" && result != current {
 				return "any", nil
 			}

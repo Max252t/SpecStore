@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/Max252t/SpecStore/internal/domain"
@@ -56,6 +57,11 @@ func (c *comparison) schema(location string, from, to *openapi3.Schema, scope sc
 	}
 	if from.Format != to.Format {
 		c.change("format_changed", domain.Breaking, location, from.Format, to.Format)
+	}
+	oldNullable, newNullable := from.Nullable && len(from.Type.Slice()) != 0, to.Nullable && len(to.Type.Slice()) != 0
+	if oldNullable != newNullable {
+		breaking := scope == component || (scope == request && !newNullable) || (scope == response && newNullable)
+		c.change("nullable_changed", breaksIf(breaking), location, strconv.FormatBool(oldNullable), strconv.FormatBool(newNullable))
 	}
 	c.deprecation("schema", location, from.Deprecated, to.Deprecated)
 

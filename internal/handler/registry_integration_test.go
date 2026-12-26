@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,9 @@ import (
 	"github.com/Max252t/SpecStore/internal/repository"
 	"github.com/Max252t/SpecStore/internal/service"
 	"github.com/Max252t/SpecStore/migrations"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/mod/semver"
 )
 
 func TestRegistryPostgres(t *testing.T) {
@@ -45,6 +48,9 @@ func TestRegistryPostgres(t *testing.T) {
 	if err := migrations.Up(databaseURL); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("PostgreSQL SemVer ordering", func(t *testing.T) {
+		checkSemverOrder(t, db)
+	})
 
 	name := "petstore-" + strings.ToLower(rand.Text())
 	registry := service.NewRegistry(repository.NewPostgres(db))
@@ -164,6 +170,18 @@ func TestRegistryPostgres(t *testing.T) {
 	if len(versions) != 2 || versions[0].Version != "1.10.0" || versions[1].Version != "1.9.0" {
 		t.Fatalf("unexpected version order: %+v", versions)
 	}
+	page := send("GET", servicePath+"/versions?limit=1&offset=1", "", "", nil, 200)
+	if err := json.Unmarshal(page.Body.Bytes(), &versions); err != nil || len(versions) != 1 || versions[0].Version != "1.9.0" {
+		t.Fatalf("unexpected version page: %+v, %v", versions, err)
+	}
+	var card domain.ServiceCard
+	cardPage := send("GET", servicePath+"?limit=1", "", "", nil, 200)
+	if err := json.Unmarshal(cardPage.Body.Bytes(), &card); err != nil || len(card.Versions) != 1 || card.Versions[0].Version != "1.10.0" {
+		t.Fatalf("unexpected card page: %+v, %v", card, err)
+	}
+	expectText(send("GET", servicePath+"/versions?limit=1&offset=9", "", "", nil, 200), "[]")
+	send("GET", servicePath+"/versions?limit=0", "", "", nil, 400)
+	send("GET", servicePath+"?offset=-1", "", "", nil, 400)
 
 	diffPath := servicePath + "/diff"
 	comparison := diffPath + "?from=1.9.0&to=1.10.0"
@@ -232,6 +250,33 @@ func TestRegistryPostgres(t *testing.T) {
 	}
 	send("POST", "/services", key, "application/json", strings.NewReader(payload), 401)
 	buildDownloadedClient(t, generated.Body.Bytes())
+}
+
+func checkSemverOrder(t *testing.T, db *pgxpool.Pool) {
+	t.Helper()
+	want := []string{
+		"1.0.0", "1.9.0", "1.10.0", "1.10.0+build.2", "1.10.0+build.10", "1.10.0-rc.2",
+		"1.10.0-rc.10", "1.10.0-rc.1.a", "1.10.0-rc.1", "1.10.0-z", "1.10.0-Z", "1.10.0-1",
+		"1.10.0-x", "1.10.0-x-y", "1.10.0-x.y", "2000000000000000000000.1.1",
+		"1000000000000000000000.40.1", "2.0.0-01", "invalid",
+	}
+	slices.SortFunc(want, func(a, b string) int {
+		if order := semver.Compare("v"+b, "v"+a); order != 0 {
+			return order
+		}
+		return strings.Compare(b, a)
+	})
+	input := slices.Clone(want)
+	slices.Reverse(input)
+	rows, err := db.Query(t.Context(), `SELECT version FROM unnest($1::text[]) AS versions(version)
+		ORDER BY specstore_semver_key(version) COLLATE "C" DESC, version COLLATE "C" DESC`, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("PostgreSQL order %v did not match SemVer %v: %v", got, want, err)
+	}
 }
 
 func buildDownloadedClient(t *testing.T, data []byte) {

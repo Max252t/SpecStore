@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -33,7 +32,7 @@ type Store interface {
 	UpdateService(context.Context, string, domain.ServicePatch) (domain.Service, error)
 	DeleteService(context.Context, string) error
 	InsertSpec(context.Context, string, domain.Spec) (domain.Version, error)
-	Versions(context.Context, int64) ([]domain.Version, error)
+	Versions(context.Context, int64, int, int) ([]domain.Version, error)
 	SpecContent(context.Context, string, string, bool) ([]byte, error)
 	CheckVersion(context.Context, string, string) error
 	Documentation(context.Context) ([]domain.DocumentedService, error)
@@ -75,12 +74,12 @@ func (r *Registry) List(ctx context.Context, limit, offset int) ([]domain.Servic
 	return r.store.Services(ctx, limit, offset)
 }
 
-func (r *Registry) Card(ctx context.Context, name string) (domain.ServiceCard, error) {
+func (r *Registry) Card(ctx context.Context, name string, limit, offset int) (domain.ServiceCard, error) {
 	record, err := r.store.Service(ctx, name)
 	if err != nil {
 		return domain.ServiceCard{}, err
 	}
-	versions, err := r.sortedVersions(ctx, record.ID)
+	versions, err := r.store.Versions(ctx, record.ID, limit, offset)
 	return domain.ServiceCard{Service: record, Versions: versions}, err
 }
 
@@ -137,23 +136,12 @@ func (r *Registry) Upload(ctx context.Context, name, version, changelog, actor s
 	})
 }
 
-func (r *Registry) Versions(ctx context.Context, name string) ([]domain.Version, error) {
+func (r *Registry) Versions(ctx context.Context, name string, limit, offset int) ([]domain.Version, error) {
 	record, err := r.store.Service(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	return r.sortedVersions(ctx, record.ID)
-}
-
-func (r *Registry) sortedVersions(ctx context.Context, id int64) ([]domain.Version, error) {
-	versions, err := r.store.Versions(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	slices.SortFunc(versions, func(a, b domain.Version) int {
-		return compareVersions(b.Version, a.Version)
-	})
-	return versions, nil
+	return r.store.Versions(ctx, record.ID, limit, offset)
 }
 
 func (r *Registry) SpecContent(ctx context.Context, name, version string, normalized bool) ([]byte, error) {
@@ -165,16 +153,7 @@ func (r *Registry) CheckVersion(ctx context.Context, name, version string) error
 }
 
 func (r *Registry) Documentation(ctx context.Context) ([]domain.DocumentedService, error) {
-	services, err := r.store.Documentation(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range services {
-		if len(services[i].Versions) != 0 {
-			services[i].LatestVersion = slices.MaxFunc(services[i].Versions, compareVersions)
-		}
-	}
-	return services, nil
+	return r.store.Documentation(ctx)
 }
 
 func (r *Registry) Authenticate(ctx context.Context, key string) (string, error) {
@@ -202,13 +181,6 @@ func validVersion(version string) bool {
 	}
 	prefixed := "v" + version
 	return semver.IsValid(prefixed) && semver.Canonical(prefixed) == strings.TrimSuffix(prefixed, semver.Build(prefixed))
-}
-
-func compareVersions(a, b string) int {
-	if order := semver.Compare("v"+a, "v"+b); order != 0 {
-		return order
-	}
-	return strings.Compare(a, b)
 }
 
 func hash(data []byte) string {

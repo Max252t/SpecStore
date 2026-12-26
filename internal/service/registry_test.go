@@ -59,37 +59,37 @@ func TestInvalidRegistryInputs(t *testing.T) {
 	}
 }
 
-func TestVersionOrder(t *testing.T) {
-	registry := NewRegistry(versionStore{})
-	versions, err := registry.Versions(t.Context(), "test")
-	if err != nil {
-		t.Fatal(err)
+func TestVersionPages(t *testing.T) {
+	store := &versionStore{}
+	registry := NewRegistry(store)
+	versions, err := registry.Versions(t.Context(), "test", 2, 4)
+	if err != nil || len(versions) != 1 || store.page != [2]int{2, 4} {
+		t.Fatalf("list page = %v, %v, storage arguments %v", versions, err, store.page)
 	}
-	want := []string{"1.10.0+new", "1.10.0", "1.10.0-beta.2", "1.9.0"}
-	if len(versions) != len(want) {
-		t.Fatalf("got %d versions, want %d", len(versions), len(want))
-	}
-	for i, version := range versions {
-		if version.Version != want[i] {
-			t.Fatalf("at %d: got %q, want %q", i, version.Version, want[i])
-		}
+	card, err := registry.Card(t.Context(), "test", 3, 5)
+	if err != nil || len(card.Versions) != 1 || store.page != [2]int{3, 5} {
+		t.Fatalf("card page = %v, %v, storage arguments %v", card, err, store.page)
 	}
 	docs, err := registry.Documentation(t.Context())
-	if err != nil || len(docs) != 1 || docs[0].LatestVersion != want[0] {
+	if err != nil || len(docs) != 1 || docs[0].LatestVersion != "1.10.0" {
 		t.Fatalf("documentation = %+v, %v", docs, err)
 	}
 }
 
-type versionStore struct{ Store }
+type versionStore struct {
+	Store
+	page [2]int
+}
 
 func (versionStore) Service(context.Context, string) (domain.Service, error) {
 	return domain.Service{ID: 1}, nil
 }
 
-func (versionStore) Versions(context.Context, int64) ([]domain.Version, error) {
-	return []domain.Version{{Version: "1.9.0"}, {Version: "1.10.0-beta.2"}, {Version: "1.10.0"}, {Version: "1.10.0+new"}}, nil
+func (s *versionStore) Versions(_ context.Context, _ int64, limit, offset int) ([]domain.Version, error) {
+	s.page = [2]int{limit, offset}
+	return []domain.Version{{Version: "1.10.0"}}, nil
 }
 
 func (versionStore) Documentation(context.Context) ([]domain.DocumentedService, error) {
-	return []domain.DocumentedService{{Versions: []string{"1.9.0", "1.10.0+new", "1.10.0"}}}, nil
+	return []domain.DocumentedService{{LatestVersion: "1.10.0"}}, nil
 }
