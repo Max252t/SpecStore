@@ -47,3 +47,5 @@ git switch -c feature/registry
 ```
 
 GitHub Actions проверяет форматирование, выполняет `go vet` и тесты с детектором гонок, собирает сервер и проверяет запуск с PostgreSQL, миграции и HTTP-эндпоинты. CI запускается при push в `main`, `develop` и `feature/*` и при pull request в `main` или `develop`.
+
+Для ручного запуска выберите **Actions → CI → Run workflow**.
